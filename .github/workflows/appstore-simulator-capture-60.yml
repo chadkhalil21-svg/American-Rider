@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: appstore-simulator-capture-60
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   identify:
     runs-on: ubuntu-latest
@@ -54,13 +54,17 @@ jobs:
           done
           test "$(git -C source rev-parse HEAD)" = "$BUILD60_SHA"
           test -f source/scripts/build-simulator.sh
-      - name: Boot supported iPhone simulator
+      - name: Select supported iPhone simulator
         shell: bash
         run: |
           set -euo pipefail
           xcodebuild -version
           xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
           node -e 'const d=Object.values(require(process.env.RUNNER_TEMP+"/devices.json").devices).flat().filter(x=>x.isAvailable);const n=["iPhone 17","iPhone 17 Pro","iPhone 16","iPhone 16 Pro","iPhone 15","iPhone 15 Pro"];const t=n.map(k=>d.find(x=>x.name===k)).find(Boolean);if(!t)process.exit(1);require("fs").appendFileSync(process.env.GITHUB_ENV,"SIM_DEVICE="+t.udid+"\nSIM_NAME="+t.name+"\n");'
+      - name: Boot selected simulator
+        shell: bash
+        run: |
+          set -euo pipefail
           xcrun simctl boot "$SIM_DEVICE" || true
           xcrun simctl bootstatus "$SIM_DEVICE" -b
           xcrun simctl status_bar "$SIM_DEVICE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100

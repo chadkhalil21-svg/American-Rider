@@ -1,0 +1,99 @@
+name: App Store native simulator capture — Build 60 only
+on:
+  push:
+    branches: [qa/appstore-simulator-capture-20261129]
+    paths: ['.github/workflows/appstore-simulator-capture-60.yml']
+permissions:
+  contents: read
+concurrency:
+  group: appstore-simulator-capture-60
+  cancel-in-progress: false
+jobs:
+  identify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      sha: ${{ steps.record.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Identify exact finished store build 60 (read only)
+        id: record
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$EXPO_TOKEN" || { echo "::error::Existing Expo authorization unavailable"; exit 1; }
+          npx --yes eas-cli build:list --platform ios --app-version 1.0.0 --app-build-version 60 --distribution store --status finished --limit 10 --json --non-interactive > "$RUNNER_TEMP/build60.json"
+          node -e 'const b=require(process.env.RUNNER_TEMP+"/build60.json");const s=[...new Set(b.map(x=>x.gitCommitHash))];if(!b.length||s.length!==1||!(/^[a-f0-9]{40}$/.test(s[0])))process.exit(1);require("fs").appendFileSync(process.env.GITHUB_OUTPUT,"sha="+s[0]+"\n");console.log("Verified EAS Build 60 source: "+s[0]);'
+  capture:
+    needs: identify
+    runs-on: macos-latest
+    timeout-minutes: 35
+    env:
+      BUILD60_SHA: ${{ needs.identify.outputs.sha }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch exact source without repository credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          for repo in American-Rider-Commercial American-Rider; do
+            rm -rf source
+            git init -q source
+            if git -C source fetch --no-tags --depth=1 "https://github.com/chadkhalil21-svg/$repo.git" "$BUILD60_SHA"; then
+              git -C source checkout --detach FETCH_HEAD
+              break
+            fi
+          done
+          test "$(git -C source rev-parse HEAD)" = "$BUILD60_SHA"
+          test -f source/scripts/build-simulator.sh
+      - name: Boot supported iPhone simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
+          node -e 'const d=Object.values(require(process.env.RUNNER_TEMP+"/devices.json").devices).flat().filter(x=>x.isAvailable);const n=["iPhone 17","iPhone 17 Pro","iPhone 16","iPhone 16 Pro","iPhone 15","iPhone 15 Pro"];const t=n.map(k=>d.find(x=>x.name===k)).find(Boolean);if(!t)process.exit(1);require("fs").appendFileSync(process.env.GITHUB_ENV,"SIM_DEVICE="+t.udid+"\nSIM_NAME="+t.name+"\n");'
+          xcrun simctl boot "$SIM_DEVICE" || true
+          xcrun simctl bootstatus "$SIM_DEVICE" -b
+          xcrun simctl status_bar "$SIM_DEVICE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+      - name: Compile and launch simulator-only copy (no signing or submission)
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          export EXPO_PUBLIC_API_URL="$(node -p "require('./eas.json').build.production.env.EXPO_PUBLIC_API_URL")"
+          export EXPO_PUBLIC_REFERRALS_ENABLED="$(node -p "require('./eas.json').build.production.env.EXPO_PUBLIC_REFERRALS_ENABLED||''")"
+          npm run build:sim
+      - name: Capture initial native interface for manual screening
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p capture
+          sleep 15
+          xcrun simctl io "$SIM_DEVICE" screenshot capture/American-Rider-native.png
+          python3 - <<'PY'
+          import struct, os, json
+          p='capture/American-Rider-native.png'
+          with open(p,'rb') as f:
+              h=f.read(24)
+          assert h[:8]==b'\x89PNG\r\n\x1a\n'
+          w,h=struct.unpack('>II',h[16:24])
+          assert (w,h) in [(1179,2556),(1206,2622)], (w,h)
+          with open('capture/provenance.json','w') as f:
+              json.dump({'source':os.environ['BUILD60_SHA'],'device':os.environ['SIM_NAME'],'resolution':[w,h],'status':'native initial screen; manual visual and privacy screening required before use'},f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appstore-native-capture-review-required
+          path: capture/
+          retention-days: 3
+          if-no-files-found: error

@@ -1,4 +1,4 @@
-name: App Store native simulator capture — Build 60 only
+name: App Store native simulator capture — October 30 release candidate
 on:
   push:
     branches: [qa/appstore-simulator-capture-20261129]
@@ -9,40 +9,16 @@ concurrency:
   group: appstore-simulator-capture-60
   cancel-in-progress: true
 jobs:
-  identify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      sha: ${{ steps.record.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install Expo project dependencies for read-only build lookup
-        run: npm ci --no-audit --no-fund
-      - name: Identify exact finished store build 60 (read only)
-        id: record
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: |
-          set -euo pipefail
-          test -n "$EXPO_TOKEN" || { echo "::error::Existing Expo authorization unavailable"; exit 1; }
-          npx --yes eas-cli build:list --platform ios --limit 50 --json --non-interactive > "$RUNNER_TEMP/build60.json"
-          node -e 'const b=require(process.env.RUNNER_TEMP+"/build60.json");console.log("iOS build records returned: "+b.length);const m=b.filter(x=>String(x.appBuildVersion)==="60"&&x.status?.toLowerCase()==="finished"&&x.distribution?.toLowerCase()==="store");console.log("Matching finished store build 60 records: "+m.length);console.log("Recent build metadata: "+JSON.stringify(b.slice(0,15).map(x=>({version:x.appVersion,build:x.appBuildVersion,status:x.status,distribution:x.distribution,hasCommit:!!x.gitCommitHash}))));const s=[...new Set(m.map(x=>x.gitCommitHash))];if(!m.length||s.length!==1||!(/^[a-f0-9]{40}$/.test(s[0]))){console.error("Exact Build 60 source not established; no simulator compile.");process.exit(1);}require("fs").appendFileSync(process.env.GITHUB_OUTPUT,"sha="+s[0]+"\n");console.log("Verified EAS Build 60 source: "+s[0]);'
   capture:
-    needs: identify
     runs-on: macos-latest
     timeout-minutes: 35
     env:
-      BUILD60_SHA: ${{ needs.identify.outputs.sha }}
+      BUILD60_SHA: '467273347c3426e5d7aa3fee1b6b6bcad56ad315'
     steps:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Fetch exact source without repository credentials
+      - name: Fetch pinned October 30 source without repository credentials
         shell: bash
         run: |
           set -euo pipefail
@@ -78,7 +54,8 @@ jobs:
           npm ci --no-audit --no-fund
           export EXPO_PUBLIC_API_URL="$(node -p "require('./eas.json').build.production.env.EXPO_PUBLIC_API_URL")"
           export EXPO_PUBLIC_REFERRALS_ENABLED="$(node -p "require('./eas.json').build.production.env.EXPO_PUBLIC_REFERRALS_ENABLED||''")"
-          npm run build:sim
+          export LOG="$RUNNER_TEMP/native-build.log"
+          npm run build:sim || { tail -n 100 "$LOG"; exit 1; }
       - name: Capture initial native interface for manual screening
         shell: bash
         run: |
@@ -95,7 +72,7 @@ jobs:
           w,h=struct.unpack('>II',h[16:24])
           assert (w,h) in [(1179,2556),(1206,2622)], (w,h)
           with open('capture/provenance.json','w') as f:
-              json.dump({'source':os.environ['BUILD60_SHA'],'device':os.environ['SIM_NAME'],'resolution':[w,h],'status':'native initial screen; manual visual and privacy screening required before use'},f)
+              json.dump({'source':os.environ['BUILD60_SHA'],'device':os.environ['SIM_NAME'],'resolution':[w,h],'status':'native October 30 release candidate; exact signed Build 60 provenance not independently established; visual parity and privacy screening required before use'},f)
           PY
       - uses: actions/upload-artifact@v4
         with:
